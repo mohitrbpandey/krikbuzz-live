@@ -11,6 +11,7 @@ BLOCKED_PATTERNS = [
     r"\b(kill yourself|die|hate|racist|terrorist)\b",
 ]
 
+
 async def _call_gemini(system_prompt: str, user_prompt: str, timeout: float = 8.0) -> str | None:
     if not GEMINI_API_KEY:
         return None
@@ -30,10 +31,10 @@ async def _call_gemini(system_prompt: str, user_prompt: str, timeout: float = 8.
     except Exception:
         return None
 
+
 def _fallback_commentary(ball: dict) -> str:
     over_val = ball.get("over", ball.get("over_num", 0))
-label = f"{ball['innings']}.{over_val}.{ball['ball_in_over']}"
-
+    label = f"{ball['innings']}.{over_val}.{ball['ball_in_over']}"
     if ball["is_wicket"]:
         return f"[{label}] WICKET! {ball['bowler']} removes {ball['batter']}."
     if ball["extra_type"] == "wide":
@@ -48,11 +49,13 @@ label = f"{ball['innings']}.{over_val}.{ball['ball_in_over']}"
         return f"[{label}] Dot ball from {ball['bowler']} to {ball['batter']}."
     return f"[{label}] {ball['batter']} takes {ball['runs_batter']} off {ball['bowler']}."
 
+
 async def generate_ball_commentary(ball: dict) -> str:
+    over_val = ball.get("over", ball.get("over_num", 0))
     fact_json = json.dumps(
         {
             "innings": ball["innings"],
-            "over": ball.get("over", ball.get("over_num", 0)),
+            "over": over_val,
             "ball_in_over": ball["ball_in_over"],
             "batter": ball["batter"],
             "bowler": ball["bowler"],
@@ -69,6 +72,7 @@ async def generate_ball_commentary(ball: dict) -> str:
         timeout=6.0,
     )
     return text.splitlines()[0].strip() if text else _fallback_commentary(ball)
+
 
 async def moderate_chat_message(text: str) -> bool:
     """Returns True if message is abusive and must be blocked (HTTP 422)."""
@@ -87,6 +91,7 @@ async def moderate_chat_message(text: str) -> bool:
         except Exception:
             return False
     return False
+
 
 async def answer_match_question(question: str, facts: dict) -> str:
     if facts.get("balls_recorded", 0) == 0:
@@ -119,6 +124,7 @@ async def answer_match_question(question: str, facts: dict) -> str:
         sc = facts["scorecard"]
         return f"Current score is {sc['runs']}/{sc['wickets']} in {sc['overs']} overs (run rate {sc['run_rate']})."
     return "The stored match data cannot answer that question. Try asking about the top scorer, leading bowler, current score, or run rate."
+
 
 async def generate_innings_summary(innings: int, facts: dict) -> list[str]:
     text = await _call_gemini(
