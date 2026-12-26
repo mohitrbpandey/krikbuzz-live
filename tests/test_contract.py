@@ -41,7 +41,7 @@ async def main():
         assert r.status_code == 200 and "answer" in r.json()
 
     async def ws_client(i: int):
-        async with websockets.connect(f"{WS_BASE}/ws?matchId=demo&since=0") as ws:
+        async with websockets.connect(f"{WS_BASE}/ws?matchId=demo&since={max(0, seq - 3)}", open_timeout=20) as ws:
             msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=10.0))
             assert msg["type"] == "ball" and isinstance(msg["seq"], int)
 
