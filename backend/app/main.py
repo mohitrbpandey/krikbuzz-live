@@ -40,17 +40,27 @@ from app.auth import (
 from app.db import Ball, ChatMessage, Match, Prediction, SessionLocal, User, get_db, init_db
 from app.realtime import hub
 
-BALL_INTERVAL = float(os.getenv("BALL_INTERVAL_SECONDS", "2.5"))
-OVERS_PER_INNINGS = 4
+BALL_INTERVAL = float(os.getenv("BALL_INTERVAL_SECONDS", "2.9"))
+OVERS_PER_INNINGS = 10
 BUCKETS = ["0-5", "6-10", "11+"]
+
+SEEDED_MATCHES = [
+    ("demo", "IND vs AUS · Live T20 Showcase", "IND", "AUS"),
+    ("eng-sa", "ENG vs SA · Super Series", "ENG", "SA"),
+    ("mi-csk", "MI vs CSK · Classic Derby", "MI", "CSK"),
+]
 
 TEAM_PLAYERS = {
     "IND": ["R. Sharma", "V. Kohli", "S. Yadav", "H. Pandya", "R. Jadeja", "J. Bumrah"],
     "AUS": ["T. Head", "M. Marsh", "G. Maxwell", "M. Stoinis", "P. Cummins", "M. Starc"],
+    "ENG": ["P. Salt", "J. Buttler", "W. Jacks", "H. Brook", "L. Livingstone", "J. Archer"],
+    "SA": ["Q. de Kock", "R. Hendricks", "A. Markram", "H. Klaasen", "D. Miller", "K. Rabada"],
+    "MI": ["R. Sharma", "I. Kishan", "S. Yadav", "T. Varma", "H. Pandya", "J. Bumrah"],
+    "CSK": ["R. Gaikwad", "D. Conway", "A. Rahane", "S. Dube", "R. Jadeja", "M. Pathirana"],
 }
 
 chat_windows: dict[int, deque[float]] = defaultdict(deque)
-sim_lock = asyncio.Lock()
+match_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 simulator_task: asyncio.Task | None = None
 
 
@@ -115,10 +125,24 @@ def compute_match_state(db: Session, match: Match) -> dict[str, Any]:
     run_rate = round((total_runs / (legal_balls / 6.0)), 2) if legal_balls > 0 else 0.0
     started_over = (legal_balls // 6) + 1 if legal_balls < OVERS_PER_INNINGS * 6 else OVERS_PER_INNINGS
 
+    batting_team = match.team_a if match.current_innings == 1 else match.team_b
+    bowling_team = match.team_b if match.current_innings == 1 else match.team_a
+    first_inn_runs = (
+        db.query(func.coalesce(func.sum(Ball.total_runs), 0))
+        .filter(
+            Ball.match_id == match.id,
+            Ball.loop_number == match.loop_count,
+            Ball.innings == 1,
+        )
+        .scalar()
+    )
+
     batter_stats: dict[str, dict[str, Any]] = {}
     bowler_stats: dict[str, dict[str, Any]] = {}
     for b in balls:
-        bat = batter_stats.setdefault(b.batter, {"batter": b.batter, "runs": 0, "balls": 0, "fours": 0, "sixes": 0})
+        bat = batter_stats.setdefault(
+            b.batter, {"batter": b.batter, "runs": 0, "balls": 0, "fours": 0, "sixes": 0}
+        )
         bat["runs"] += b.runs_batter
         if b.is_legal:
             bat["balls"] += 1
@@ -127,7 +151,9 @@ def compute_match_state(db: Session, match: Match) -> dict[str, Any]:
         if b.runs_batter == 6:
             bat["sixes"] += 1
 
-        bowl = bowler_stats.setdefault(b.bowler, {"bowler": b.bowler, "wickets": 0, "runs_conceded": 0, "legal_balls": 0})
+        bowl = bowler_stats.setdefault(
+            b.bowler, {"bowler": b.bowler, "wickets": 0, "runs_conceded": 0, "legal_balls": 0}
+        )
         bowl["runs_conceded"] += b.total_runs
         if b.is_legal:
             bowl["legal_balls"] += 1
@@ -143,6 +169,10 @@ def compute_match_state(db: Session, match: Match) -> dict[str, Any]:
         "title": match.title,
         "team_a": match.team_a,
         "team_b": match.team_b,
+        "batting_team": batting_team,
+        "bowling_team": bowling_team,
+        "target": int(first_inn_runs) + 1 if match.current_innings == 2 else None,
+        "overs_per_innings": OVERS_PER_INNINGS,
         "status": match.status,
         "loop_number": match.loop_count,
         "innings": match.current_innings,
@@ -183,7 +213,7 @@ async def _emit_innings_summary(match_id: str, innings: int, facts: dict[str, An
 
 
 async def simulate_one_ball(match_id: str) -> dict[str, Any]:
-    async with sim_lock:
+    async with match_locks[match_id]:
         innings_completed: tuple[int, dict[str, Any]] | None = None
         with SessionLocal() as db:
             match = db.query(Match).filter(Match.id == match_id).first()
@@ -290,10 +320,10 @@ async def simulate_one_ball(match_id: str) -> dict[str, Any]:
 
 async def _demo_simulator_loop() -> None:
     while True:
-        try:
-            await simulate_one_ball("demo")
-        except Exception:
-            pass
+        await asyncio.gather(
+            *(simulate_one_ball(mid) for mid, _, _, _ in SEEDED_MATCHES),
+            return_exceptions=True,
+        )
         await asyncio.sleep(BALL_INTERVAL)
 
 
@@ -301,19 +331,20 @@ def ensure_seed_data() -> None:
     init_db()
     with SessionLocal() as db:
         seed_admin(db)
-        if not db.query(Match).filter(Match.id == "demo").first():
-            db.add(
-                Match(
-                    id="demo",
-                    title="IND vs AUS · Live T20 Showcase",
-                    team_a="IND",
-                    team_b="AUS",
-                    status="live",
-                    current_innings=1,
-                    loop_count=1,
+        for mid, title, team_a, team_b in SEEDED_MATCHES:
+            if not db.query(Match).filter(Match.id == mid).first():
+                db.add(
+                    Match(
+                        id=mid,
+                        title=title,
+                        team_a=team_a,
+                        team_b=team_b,
+                        status="live",
+                        current_innings=1,
+                        loop_count=1,
+                    )
                 )
-            )
-            db.commit()
+        db.commit()
 
 
 @asynccontextmanager
@@ -398,7 +429,8 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
 
 @app.get("/api/matches")
 def list_matches(db: Session = Depends(get_db)):
-    matches = db.query(Match).order_by(Match.id.asc()).all()
+    order_map = {mid: i for i, (mid, _, _, _) in enumerate(SEEDED_MATCHES)}
+    matches = sorted(db.query(Match).all(), key=lambda m: order_map.get(m.id, 99))
     return {"matches": [compute_match_state(db, m) for m in matches]}
 
 
