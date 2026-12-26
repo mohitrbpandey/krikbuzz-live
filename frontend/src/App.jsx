@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-const MATCH_ID = "demo";
 const BUCKETS = ["0-5", "6-10", "11+"];
 
 function ballBadge(ball) {
@@ -28,6 +27,8 @@ function ballBadge(ball) {
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem("kb_theme") || "light");
   const [feedFilter, setFeedFilter] = useState("current");
+  const [matchId, setMatchId] = useState("demo");
+  const [matches, setMatches] = useState([]);
 
   const [token, setToken] = useState(() => localStorage.getItem("kb_token") || "");
   const [user, setUser] = useState(() => {
@@ -93,16 +94,34 @@ export default function App() {
     [token]
   );
 
+  const selectMatch = useCallback(
+    (nextId) => {
+      if (nextId === matchId) return;
+      lastSeqRef.current = 0;
+      setMatchId(nextId);
+      setBalls([]);
+      setSummary(null);
+      setPredStatus("");
+      setAnswer("");
+      setChatError("");
+      const cached = matches.find((m) => m.match_id === nextId);
+      if (cached) setMatch(cached);
+    },
+    [matchId, matches]
+  );
+
   const refreshMeta = useCallback(async () => {
     try {
       const [mRes, lRes, cRes] = await Promise.all([
         fetch("/api/matches"),
-        fetch(`/api/matches/${MATCH_ID}/leaderboard`),
-        fetch(`/api/matches/${MATCH_ID}/chat`),
+        fetch(`/api/matches/${matchId}/leaderboard`),
+        fetch(`/api/matches/${matchId}/chat`),
       ]);
       if (mRes.ok) {
         const mData = await mRes.json();
-        const found = (mData.matches || []).find((m) => m.match_id === MATCH_ID) || mData.matches?.[0];
+        const list = mData.matches || [];
+        setMatches(list);
+        const found = list.find((m) => m.match_id === matchId) || list[0];
         if (found) {
           setMatch(found);
           localStorage.setItem("kb_cached_match", JSON.stringify(found));
@@ -122,11 +141,11 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [matchId]);
 
   useEffect(() => {
     refreshMeta();
-    const id = setInterval(refreshMeta, 6000);
+    const id = setInterval(refreshMeta, 5000);
     return () => clearInterval(id);
   }, [refreshMeta]);
 
@@ -139,7 +158,7 @@ export default function App() {
       if (closed) return;
       setWsStatus("connecting");
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const url = `${proto}//${window.location.host}/ws?matchId=${MATCH_ID}&since=${lastSeqRef.current}`;
+      const url = `${proto}//${window.location.host}/ws?matchId=${matchId}&since=${lastSeqRef.current}`;
       ws = new WebSocket(url);
 
       ws.onopen = () => setWsStatus("live");
@@ -156,15 +175,16 @@ export default function App() {
             });
             if (msg.scorecard) {
               setMatch((prev) => {
-                const next = prev
-                  ? {
-                      ...prev,
-                      innings: msg.innings ?? prev.innings,
-                      current_over: msg.over ?? prev.current_over,
-                      last_seq: seq,
-                      scorecard: msg.scorecard,
-                    }
-                  : prev;
+                const next =
+                  prev && prev.match_id === matchId
+                    ? {
+                        ...prev,
+                        innings: msg.innings ?? prev.innings,
+                        current_over: msg.over ?? prev.current_over,
+                        last_seq: seq,
+                        scorecard: msg.scorecard,
+                      }
+                    : prev;
                 if (next) localStorage.setItem("kb_cached_match", JSON.stringify(next));
                 return next;
               });
@@ -210,7 +230,7 @@ export default function App() {
       clearTimeout(timer);
       if (ws) ws.close();
     };
-  }, []);
+  }, [matchId]);
 
   async function toggleWicketAlerts() {
     if (typeof Notification === "undefined") return;
@@ -279,7 +299,7 @@ export default function App() {
     setPredBusy(true);
     setPredStatus("");
     try {
-      const res = await fetch(`/api/matches/${MATCH_ID}/predictions`, {
+      const res = await fetch(`/api/matches/${matchId}/predictions`, {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({ innings: targetInnings, over: nextOver, bucket }),
@@ -308,7 +328,7 @@ export default function App() {
     setChatBusy(true);
     setChatError("");
     try {
-      const res = await fetch(`/api/matches/${MATCH_ID}/chat`, {
+      const res = await fetch(`/api/matches/${matchId}/chat`, {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({ text: chatText.trim() }),
@@ -333,7 +353,7 @@ export default function App() {
     setAskBusy(true);
     setAnswer("");
     try {
-      const res = await fetch(`/api/matches/${MATCH_ID}/ask`, {
+      const res = await fetch(`/api/matches/${matchId}/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: q }),
@@ -370,7 +390,7 @@ export default function App() {
 
   async function triggerAdminBall() {
     if (!token) return;
-    await fetch(`/api/matches/${MATCH_ID}/simulate`, {
+    await fetch(`/api/matches/${matchId}/simulate`, {
       method: "POST",
       headers: authHeaders,
     });
@@ -407,7 +427,9 @@ export default function App() {
             >
               <span
                 className={`h-2 w-2 rounded-full ${
-                  wsStatus === "live" ? "animate-pulse bg-emerald-500 dark:bg-emerald-400" : "bg-amber-500 dark:bg-amber-400"
+                  wsStatus === "live"
+                    ? "animate-pulse bg-emerald-500 dark:bg-emerald-400"
+                    : "bg-amber-500 dark:bg-amber-400"
                 }`}
               />
               {wsStatus === "live" ? "LIVE" : wsStatus}
@@ -459,6 +481,45 @@ export default function App() {
           </div>
         </header>
 
+        {matches.length > 0 && (
+          <div
+            aria-label="Ongoing matches"
+            className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-3"
+          >
+            {matches.map((m) => {
+              const active = m.match_id === matchId;
+              const msc = m.scorecard || { runs: 0, wickets: 0, overs: "0.0" };
+              return (
+                <button
+                  key={m.match_id}
+                  type="button"
+                  onClick={() => selectMatch(m.match_id)}
+                  className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                    active
+                      ? "border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-500 dark:bg-emerald-950/30"
+                      : "border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700"
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[11px] font-semibold">
+                    <span className="truncate text-emerald-700 dark:text-emerald-400">
+                      {m.team_a} vs {m.team_b}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Inn {m.innings} · M#{m.loop_number}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm font-black text-slate-900 tabular-nums dark:text-white">
+                    {m.batting_team || m.team_a} {msc.runs}/{msc.wickets}{" "}
+                    <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+                      ({msc.overs} ov)
+                    </span>
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {globalError && (
           <div
             role="alert"
@@ -479,45 +540,103 @@ export default function App() {
               <div className="h-10 w-36 rounded bg-slate-200 dark:bg-slate-800" />
             </div>
           ) : (
-            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-              <div>
-                <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                    {match?.title || "IND vs AUS · Live T20 Showcase"}
-                  </span>
-                  <span>·</span>
-                  <span>Innings {match?.innings || 1}</span>
-                  <span>·</span>
-                  <span>Seq #{lastSeqRef.current || match?.last_seq || 0}</span>
+            <>
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+                <div>
+                  <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      {match?.title || "IND vs AUS · Live T20 Showcase"}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {match?.innings === 2 ? "2nd Innings (Chase)" : "1st Innings"}
+                    </span>
+                    <span>·</span>
+                    <span>Match #{match?.loop_number || 1}</span>
+                    <span>·</span>
+                    <span>Seq #{lastSeqRef.current || match?.last_seq || 0}</span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-3">
+                    <p className="text-4xl font-black tracking-tight text-slate-900 tabular-nums sm:text-5xl dark:text-white">
+                      {match?.batting_team || match?.team_a || "IND"} {sc.runs}/{sc.wickets}
+                    </p>
+                    <p className="text-lg font-semibold text-slate-600 tabular-nums dark:text-slate-300">
+                      ({sc.overs} / {match?.overs_per_innings || 10} ov)
+                    </p>
+                    <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 tabular-nums dark:bg-slate-800 dark:text-emerald-300">
+                      CRR {Number(sc.run_rate || 0).toFixed(2)}
+                    </span>
+                    {match?.target && (
+                      <span className="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-semibold text-sky-700 tabular-nums dark:bg-sky-950/60 dark:text-sky-300">
+                        Target {match.target}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-baseline gap-3">
-                  <p className="text-4xl font-black tracking-tight text-slate-900 tabular-nums sm:text-5xl dark:text-white">
-                    {sc.runs}/{sc.wickets}
-                  </p>
-                  <p className="text-lg font-semibold text-slate-600 tabular-nums dark:text-slate-300">
-                    ({sc.overs} ov)
-                  </p>
-                  <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 tabular-nums dark:bg-slate-800 dark:text-emerald-300">
-                    CRR {Number(sc.run_rate || 0).toFixed(2)}
-                  </span>
+
+                <div className="flex flex-wrap items-center gap-1.5" aria-label="Recent deliveries">
+                  {balls
+                    .slice(0, 6)
+                    .reverse()
+                    .map((b) => {
+                      const badge = ballBadge(b);
+                      return (
+                        <span
+                          key={b.seq}
+                          title={`Seq ${b.seq}: ${b.batter} vs ${b.bowler}`}
+                          className={`flex h-8 min-w-8 items-center justify-center rounded-full px-1.5 text-xs font-bold ring-1 ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                      );
+                    })}
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5" aria-label="Recent deliveries">
-                {balls.slice(0, 6).reverse().map((b) => {
-                  const badge = ballBadge(b);
-                  return (
-                    <span
-                      key={b.seq}
-                      title={`Seq ${b.seq}: ${b.batter} vs ${b.bowler}`}
-                      className={`flex h-8 min-w-8 items-center justify-center rounded-full px-1.5 text-xs font-bold ring-1 ${badge.cls}`}
-                    >
-                      {badge.label}
-                    </span>
-                  );
-                })}
+              <div className="mt-4 grid gap-2 border-t border-slate-200 pt-3 text-xs sm:grid-cols-2 dark:border-slate-800">
+                <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950/60">
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Batting · {match?.batting_team || match?.team_a || "IND"}
+                  </p>
+                  {(match?.batters || []).length === 0 ? (
+                    <p className="text-slate-400">Waiting for first ball…</p>
+                  ) : (
+                    (match?.batters || []).slice(0, 2).map((b) => (
+                      <p
+                        key={b.batter}
+                        className="flex justify-between text-slate-800 dark:text-slate-200"
+                      >
+                        <span>{b.batter}</span>
+                        <span className="font-semibold tabular-nums">
+                          {b.runs} ({b.balls}) · 4s:{b.fours} 6s:{b.sixes}
+                        </span>
+                      </p>
+                    ))
+                  )}
+                </div>
+                <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950/60">
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Bowling · {match?.bowling_team || match?.team_b || "AUS"}
+                  </p>
+                  {(match?.bowlers || []).length === 0 ? (
+                    <p className="text-slate-400">Waiting for first ball…</p>
+                  ) : (
+                    (match?.bowlers || []).slice(0, 2).map((bw) => (
+                      <p
+                        key={bw.bowler}
+                        className="flex justify-between text-slate-800 dark:text-slate-200"
+                      >
+                        <span>{bw.bowler}</span>
+                        <span className="font-semibold tabular-nums">
+                          {bw.wickets}/{bw.runs_conceded} ({Math.floor(bw.legal_balls / 6)}.
+                          {bw.legal_balls % 6})
+                        </span>
+                      </p>
+                    ))
+                  )}
+                </div>
               </div>
-            </div>
+            </>
           )}
         </section>
 
