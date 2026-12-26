@@ -1,4 +1,4 @@
-const CACHE_NAME = "krikbuzz-live-v1";
+const CACHE_NAME = "krikbuzz-live-v2";
 const SHELL = ["/", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
@@ -31,7 +31,13 @@ self.addEventListener("fetch", (event) => {
   }
   if (event.request.method === "GET" && url.origin === self.location.origin) {
     event.respondWith(
-      caches.match(event.request).then((hit) => hit || fetch(event.request))
+      fetch(event.request)
+        .then((res) => {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+          return res;
+        })
+        .catch(() => caches.match(event.request))
     );
   }
 });
