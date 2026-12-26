@@ -50,7 +50,7 @@ async def generate_ball_commentary(ball: dict) -> str:
     fact_json = json.dumps(
         {
             "innings": ball["innings"],
-            "over": ball["over_num"],
+            "over": ball.get("over", ball.get("over_num", 0)),
             "ball_in_over": ball["ball_in_over"],
             "batter": ball["batter"],
             "bowler": ball["bowler"],
