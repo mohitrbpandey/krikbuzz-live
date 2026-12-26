@@ -31,7 +31,9 @@ async def _call_gemini(system_prompt: str, user_prompt: str, timeout: float = 8.
         return None
 
 def _fallback_commentary(ball: dict) -> str:
-    label = f"{ball['innings']}.{ball.get('over', ball.get('over_num', 0))}.{ball['ball_in_over']}"
+    over_val = ball.get("over", ball.get("over_num", 0))
+label = f"{ball['innings']}.{over_val}.{ball['ball_in_over']}"
+
     if ball["is_wicket"]:
         return f"[{label}] WICKET! {ball['bowler']} removes {ball['batter']}."
     if ball["extra_type"] == "wide":
